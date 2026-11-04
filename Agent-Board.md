@@ -42,7 +42,9 @@ stateDiagram-v2
 
 ## Cómo está configurado aquí
 
-Las reglas están en [`CLAUDE.md`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/CLAUDE.md). Los permisos de los agentes están en listas `ALLOWED` y `DENIED` en `runner.py`, más [`board/permissions.json`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/board/permissions.json). Por eso los agentes no pueden hacer `git commit`: los commits los hace el runner.
+Las reglas están en [`CLAUDE.md`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/CLAUDE.md). Los permisos de los agentes están en listas `ALLOWED` y `DENIED` en `runner.py`, más [`board/permissions.json`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/board/permissions.json). Por eso los agentes no pueden hacer `git commit`: los commits los hace el runner. Los comandos destructivos (`docker compose down`, `docker … prune`, `docker … rm`, `./mk down`, `gh … delete`) se deniegan siempre desde `never_rules()` en `board/permissions.py`, aunque exista un permiso amplio como `docker *`, porque la denegación manda sobre lo permitido.
+
+El botón **▶ Iniciar** arranca los dos carriles y trabaja solo las tarjetas del panel. Si marcas «con rondas de aportación», el carril de pensar lanza además una ronda cuando se queda sin tarjetas, y esa ronda gasta cupo en ideas fuera del plan. Por API es `POST /api/runner/start?contribute=false`; sin el parámetro, las rondas se activan (T-082).
 
 ## Cómo probarlo tú mismo
 
@@ -62,8 +64,9 @@ Panel: `python board/server.py` y abre `http://localhost:8020`. Se comprobó que
 ## Qué puede fallar
 
 - **Tarjeta `done` sin su código.** Ocurre hoy: [T-011 está cerrada y sus clases no están en la rama](Productor). Los commits del runner a veces solo contienen el cambio de estado. Cerrar una tarjeta no prueba que el código esté subido.
-- **Corte por límite de uso.** La tarjeta vuelve a su estado (T-013). Puede dejar ficheros a medias en la rama.
-- **Mensaje ilegible en una tarjeta.** T-012 pasó a `blocked` con un trozo de salida JSON en vez de un motivo, justo cuando el tester se cortó.
+- **Corte por límite de uso, o agente que termina sin mensaje final.** La tarjeta vuelve a su estado sin contar como fallo y el runner para hasta la siguiente ejecución (T-013, T-084). Puede dejar ficheros a medias en la rama.
+- **Pausa automática.** Tres fallos seguidos del agente (error o tiempo agotado; un `RESULT: blocked` no cuenta) pausan el carril, y el panel muestra el motivo en «En pausa: …» (T-084).
+- **Un carril se apaga y no vuelve solo.** El botón arranca con `--until-idle`: un carril sin tarjetas listas sale, y las que lleguen después no lo despiertan. Las del arquitecto y el investigador esperan hasta volver a pulsar **▶ Iniciar** o hasta la ejecución programada (T-082).
 - **Comandos denegados.** Quedan anotados en la tarjeta.
 
 ## Para saber más

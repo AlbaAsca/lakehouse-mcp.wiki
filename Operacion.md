@@ -30,6 +30,23 @@ Salidas que parecen errores y no lo son:
 - `Realm 'POLARIS' is already bootstrapped; skipping.` en `polaris-bootstrap`.
 - `make: *** [...] Error 1` tras `not implemented yet`: el objetivo aún no existe.
 
+## Cargar la muestra sintética
+
+```bash
+./mk seed-sample
+```
+
+Con el stack arriba, envía a Kafka las 50.000 filas de `testdata/synthetic-events.csv.gz`, sin Kaggle ni descargas. Termina así (en la prueba tardó 5 s, sin contar la compilación):
+
+```
+SeedCommand - Read 50000 rows (0 unreadable), sent 50000 events, 0 late, in PT5.008437063S
+SeedCommand - Kafka confirmed 50000 events
+```
+
+**Repetirlo duplica filas en la tabla.** Para empezar de cero, `docker compose down -v` (borra todos los datos del stack) y `./mk up`.
+
+**Sin probar:** que las filas lleguen a la tabla en el stack de `compose.yaml` (ese tramo solo está probado en contenedores, con `IngestE2EIT`), la duplicación en la tabla y el arranque limpio con `docker compose down -v`.
+
 ## Síntomas y remedios
 
 ### Docker no responde
@@ -54,7 +71,7 @@ Salidas que parecen errores y no lo son:
 
 **Comprobado:** en ambas imágenes, `curl` no está.
 
-**Remedio ya aplicado:** el healthcheck abre el puerto con bash: `exec 3<>/dev/tcp/localhost/8081`. Solo comprueba que el puerto acepta conexiones, no que el servicio esté listo. Por eso [`connect/register.sh`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/connect/register.sh) reintenta si Connect responde 409 o 5xx.
+**Remedio ya aplicado:** el healthcheck abre el puerto con bash: `exec 3<>/dev/tcp/localhost/8081`. Solo comprueba que el puerto acepta conexiones, no que el servicio esté listo. Por eso [`connect/register.sh`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/connect/register.sh) reintenta si Connect responde 404, 409 o 5xx.
 
 ### Error 400 de credential vending
 
@@ -107,17 +124,25 @@ docker compose exec -T seaweedfs curl -s -o /dev/null -w '%{http_code}\n' -X DEL
 
 **Síntoma:** `curl localhost:8083/connectors/iceberg-sink/status` muestra el conector `RUNNING` y la tarea `FAILED`, con `NoClassDefFoundError: org/apache/kafka/common/utils/AppInfoParser`. El número de versión del conector es `1.13.0-SNAPSHOT`, no `1.12.0`.
 
-**Causa:** sin confirmar; se investiga en T-072. La tarea falla al arrancar, antes de leer ningún evento.
+**Causa:** el Kafka de `cp-kafka-connect:8.4.0` tiene esa clase en `org.apache.kafka.common.utils.internals` (se ve en su propio log), y el sink la busca en el paquete anterior. El `1.13.0-SNAPSHOT` era un problema aparte: faltaba `version.txt` al compilar.
 
-**Remedio:** ninguno todavía. Hasta entonces no entran datos en Iceberg. Las tablas creadas a mano con DuckDB funcionan.
+**Remedio ya aplicado (T-072):** [`infra/connect/Dockerfile`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/infra/connect/Dockerfile) usa `cp-kafka-connect:8.1.0` y escribe `version.txt`. Con el stack viejo, `./mk up` reconstruye la imagen. No subas esa versión sin pasar `IcebergSinkFlowIT`.
+
+### La tarea sale `RUNNING` pero la tabla no aparece
+
+**Síntoma:** en el log de `connect` se repite `Commit timeout reached` seguido de `committed to 0 table(s)`, cada 30 s, **aunque el topic tiene eventos**. Con el topic vacío esas dos líneas son normales: compruébalo con `docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic ecommerce.events` (`ecommerce.events:0:0` es que está vacío; desde Git Bash, empieza la ruta con `//opt`).
+
+**Causa probable:** con el topic parado, la tarea solo se despierta en cada `offset.flush.interval.ms`, 60 s por defecto, y es entonces cuando lee su topic de control. Así no llega a responder dentro de la ventana de commit de 30 s. Se deduce del log, no del código del sink: el aviso de rebalanceo del consumidor de control caía justo en ese ciclo de 60 s. Lo comprobado es el efecto: con 60 s, `IcebergSinkFlowIT` no recibe la fila, y con 1 s, sí.
+
+**Remedio ya aplicado (T-072):** `CONNECT_OFFSET_FLUSH_INTERVAL_MS: 1000` en [`compose.yaml`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/compose.yaml).
 
 ### `connect-init` termina con 404
 
-**Síntoma:** `./mk up` acaba con `container lakehouse-mcp-connect-init-1 exited (1)` y el log dice `iceberg-sink: 404`.
+**Síntoma:** `./mk up` acababa con `container lakehouse-mcp-connect-init-1 exited (1)` y el log decía `iceberg-sink: 404`.
 
-**Causa:** con el worker recién arrancado, Connect puede responder 404, y [`register.sh`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/connect/register.sh) solo reintenta con 409 y 5xx. Visto una vez; se corrige en T-072.
+**Causa:** con el worker recién arrancado, Connect puede responder 404, y [`register.sh`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/connect/register.sh) no reintentaba con ese código. Visto una vez.
 
-**Remedio:** `docker compose up connect-init`. La segunda vez devolvió 201.
+**Remedio ya aplicado (T-072):** ahora reintenta también con 404, durante unos 2 minutos. Lo cubre `tests/test_connect_register.py` con un Connect simulado; **sin probar** en un `./mk up` real. Si aun así falla, `docker compose up connect-init` lo registra de nuevo.
 
 ### `connect-init` no aparece
 
@@ -132,6 +157,21 @@ docker compose exec -T seaweedfs curl -s -o /dev/null -w '%{http_code}\n' -X DEL
 **Síntoma (sin probar):** contenedores que se reinician o tests lentos.
 
 **Remedio:** para tests que levanten Connect o Trino, [`docs/architecture.md`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/docs/architecture.md#pruebas-qué-puede-verificar-cada-quién) indica apagar el stack antes. Comprueba el consumo con `docker stats --no-stream`.
+
+## Integración continua
+
+[`.github/workflows/ci.yml`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/.github/workflows/ci.yml) se lanza en cada push a `develop` y `main` y en cada pull request, sin secretos ni Kaggle. Tiene dos trabajos:
+
+| Trabajo | Qué hace | Tiempo máximo |
+|---|---|---|
+| `java` | JDK 25 y `mvn -B -ntp verify`, con Testcontainers sobre el Docker del runner | 60 min |
+| `board-and-scripts` | Python 3.12 y `python -m pytest tests -q` | 10 min |
+
+**Sin probar:** la ejecución en GitHub, y `mvn -B -ntp verify` fuera de la imagen `tools`. Los tiempos máximos son una previsión, no una medida.
+
+Si `java` falla, la ejecución muestra el uso de disco y guarda los informes de los tests en el artefacto `test-reports`.
+
+La imagen del conector no se guarda en caché y se compila en cada ejecución. Testcontainers la construye con el constructor clásico de Docker, que no aprovecha una caché de buildx ([código](https://github.com/testcontainers/testcontainers-java/blob/2.0.5/core/src/main/java/org/testcontainers/images/builder/ImageFromDockerfile.java)).
 
 ## Operaciones destructivas
 

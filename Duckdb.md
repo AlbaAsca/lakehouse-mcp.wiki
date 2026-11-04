@@ -1,6 +1,6 @@
 # DuckDB
 
-**Estado:** ✅ funciona como línea de comandos en [`tools`](Imagen-Tools). ⬜ Embebido en el servidor MCP: T-016.
+**Estado:** ✅ funciona como línea de comandos en [`tools`](Imagen-Tools). 🟡 Embebido en el código del servidor MCP, con tests, pero el servidor aún no arranca ni lo usa.
 
 [Portada](Home) · [Glosario](Conceptos)
 
@@ -18,7 +18,7 @@ Es el [motor de consulta](Conceptos#motor-de-consulta). Convertirá las pregunta
 |---|---|---|
 | Salida | [Polaris](Polaris): dónde está cada tabla | 8181, `POLARIS_CLIENT_ID`, `POLARIS_CLIENT_SECRET` |
 | Salida | [SeaweedFS](Seaweedfs): los ficheros | 8333, `S3_ACCESS_KEY`, `S3_SECRET_KEY` |
-| Entrada prevista | [Servidor MCP](Servidor-Mcp), en el mismo proceso | ⬜ JDBC |
+| Entrada | [Servidor MCP](Servidor-Mcp), en el mismo proceso | JDBC, con `LakehouseSession` |
 
 No publica puerto alguno.
 
@@ -31,7 +31,7 @@ Para conectarse necesita dos secretos: uno de tipo `iceberg` para Polaris y otro
 ## Cómo está configurado aquí
 
 - **CLI:** `v2.0.0 (Cyanoptera)`, descargada en [`infra/tools/Dockerfile`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/infra/tools/Dockerfile).
-- **JDBC:** `duckdb_jdbc` `2.0.0.1` en [`pom.xml`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/pom.xml), usada hoy por `testkit`.
+- **JDBC:** `duckdb_jdbc` `2.0.0.1` en [`pom.xml`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/pom.xml), usada por `testkit` y `mcp-server`.
 - **Extensiones observadas:** `iceberg` `4c0c0874c4`, `httpfs` `77392a7207`, `avro` `345c3f4e82`, instaladas desde el repositorio de DuckDB.
 - **Conexión:** la misma en [`infra/smoke.sh`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/infra/smoke.sh), [`LakehouseStack`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/testkit/src/main/java/io/github/albaasca/lakehouse/testkit/LakehouseStack.java) y el script de la wiki [`lh.sh`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/docs/wiki/ejemplos/lh.sh).
 
@@ -42,6 +42,39 @@ Para conectarse necesita dos secretos: uno de tipo `iceberg` para Polaris y otro
 | `URL_STYLE` | `'path'` | SeaweedFS sin direcciones por bucket |
 | `USE_SSL` | `false` | HTTP en red local |
 | `OAUTH2_SCOPE` | `'PRINCIPAL_ROLE:ALL'` | Para que el token lleve los roles del usuario raíz |
+
+### Dentro del servidor MCP
+
+[`LakehouseSession`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/mcp-server/src/main/java/io/github/albaasca/lakehouse/mcp/LakehouseSession.java) abre una instancia de DuckDB y reparte varias conexiones. Es de solo lectura: las reparaciones necesitarán otra instancia.
+
+| Ajuste | Por defecto | Qué pasa al superarlo o si falta |
+|---|---|---|
+| Conexiones | 4 | Quien espera más que el tiempo máximo recibe `SQLTimeoutException` |
+| Tiempo máximo por consulta | 30 s | La consulta se corta con `SQLTimeoutException` y la conexión sigue sirviendo |
+| `memory_limit` | `512MB` | La consulta falla con `Out of Memory` y la sesión sigue viva |
+| `temp_directory` | vacío | No se desborda a disco: sin esto, el límite de memoria solo movería el problema al disco |
+| `READ_ONLY` en el `ATTACH` | siempre | Rechaza cualquier escritura, también el `SELECT` de rollback |
+| `installExtensions` | `true` | Con `false` no descarga nada: `httpfs`, `avro` e `iceberg` deben estar ya en `extensionDirectory`, o no arranca |
+
+Para los tests, [`SyntheticLoader`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/testkit/src/main/java/io/github/albaasca/lakehouse/testkit/SyntheticLoader.java) carga la muestra en una tabla Iceberg sin pasar por Kafka. Los ficheros los escribe DuckDB, no el sink.
+
+Lo demuestra `LakehouseSessionIT`, en `./mk test`.
+
+[`CatalogReader`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/mcp-server/src/main/java/io/github/albaasca/lakehouse/mcp/CatalogReader.java) lee el catálogo con esa conexión, sin ninguna biblioteca de Iceberg. `CatalogReaderIT` compara lo que devuelve con la API REST de Polaris.
+
+| Método | Consulta | Devuelve |
+|---|---|---|
+| `listTables` | `information_schema.tables` | Namespace y tabla, en orden |
+| `describe` | `DESCRIBE`, `iceberg_partition_specs(...) WHERE is_default` | Columnas con su tipo y particiones actuales |
+| `snapshots` | `iceberg_snapshots(...)` | Del más antiguo al último, con padre, fecha, operación y totales |
+
+Cinco cosas comprobadas con la versión actual de la extensión:
+
+- **`information_schema.columns` no sirve.** En una sesión que aún no ha leído la tabla devuelve una sola columna llamada `__`, y luego no ve las columnas añadidas. `DESCRIBE` acierta siempre, también con la sesión ya abierta.
+- **DuckDB dice que toda columna admite nulos**, aunque Iceberg la tenga como obligatoria. Por eso `describe` no da ese dato: para saberlo hay que preguntar a Polaris.
+- **Los nombres distinguen mayúsculas**, y una tabla que no existe da `NoSuchElementException`. Sin esa comprobación previa, `iceberg_snapshots` responde con un error engañoso sobre `version-hint`.
+- **El nombre que se pasa como texto a `iceberg_snapshots` e `iceberg_partition_specs` se interpreta como nombre cualificado.** Una tabla con un punto hay que escribirla entre comillas dobles: `iceberg_snapshots('lh.ns."do.t"')`.
+- **Las particiones se devuelven en el orden del catálogo** si no se ordenan. Ese orden importa y `field_id` no tiene por qué seguirlo, así que `describe` no usa `ORDER BY`.
 
 ## Cómo probarlo tú mismo
 
@@ -65,14 +98,27 @@ Lo comprobado para esta wiki sobre una tabla de prueba:
 |---|---|---|
 | Listar snapshots | `iceberg_snapshots('lh.ns.tabla')` | ✅ |
 | Ver ficheros | `iceberg_metadata('lh.ns.tabla')` | ✅ |
-| Time travel | `... AT (VERSION => id)` | ✅ |
-| Time travel | `iceberg_scan('lh.ns.tabla', snapshot_from_id=id)` | ✅ |
+| Time travel, la forma elegida ([decisión 5](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/docs/architecture.md#decisiones)) | `... AT (VERSION => id)` | ✅ |
+| Time travel, descartada | `iceberg_scan('lh.ns.tabla', snapshot_from_id=id)` | ✅ |
 
-**Sin comprobar:** borrado en tablas particionadas, `ATTACH` de solo lectura y validación con `json_serialize_sql`. Son las preguntas abiertas de **T-014**.
+T-014 comprobó además, con tests en `DuckDbIcebergSpikeIT`:
+
+| Qué | Sintaxis | Resultado |
+|---|---|---|
+| Borrar en tabla particionada | `DELETE FROM t WHERE ...` | ✅ |
+| Quitar una de dos filas idénticas | `DELETE ... WHERE filename = ... AND file_row_number = ...` | ✅ |
+| Catálogo de solo lectura | `ATTACH ... (TYPE iceberg, READ_ONLY, ...)` | ✅ |
+| Rechazar lo que no es `SELECT` | `json_serialize_sql(...)` | ✅ |
+| Vista sobre tabla Iceberg | `CREATE TEMP VIEW`, `CREATE VIEW memory.main.v` | ✅, sin `AT` a través de la vista |
+
+**Cuidado:** `SELECT * FROM iceberg_rollback_to_snapshot(...)` cambia la tabla si el catálogo es escribible. Detalle y fuentes en [`spike-duckdb-iceberg.md`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/docs/spike-duckdb-iceberg.md). Por eso el servidor MCP tendrá dos instancias, y la del modelo solo adjunta el catálogo con `READ_ONLY` ([decisión 20](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/docs/architecture.md#decisiones), ⬜ T-106).
+
+**Sin comprobar:** borrar, hacer rollback, añadir columna o compactar sobre ficheros escritos por el sink real o mientras el sink hace commit, y que Trino lea los ficheros de borrado de DuckDB.
 
 ## Qué puede fallar
 
 - **Cada ejecución tarda unos segundos de más.** `tools` se crea desde cero, y `INSTALL` vuelve a descargar las extensiones. Necesita internet.
+- **Una lectura de S3 atascada puede tardar más que el tiempo máximo en cortarse.** Sin probar: el test corta una consulta que calcula, no una que espera a la red.
 - **`Deprecated implicit conversion of unbound identifiers`.** Pasa el nombre como texto: `iceberg_snapshots('lh.ns.tabla')`, no `iceberg_snapshots(lh.ns.tabla)`.
 - **Error 400 al crear una tabla.** Falta `ACCESS_DELEGATION_MODE 'none'`.
 - **Fallos al leer ficheros.** Sin probar en este stack. Revisa primero el secreto S3 y el endpoint.

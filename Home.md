@@ -33,10 +33,10 @@ Cada página empieza en lenguaje llano y avanza hasta el detalle técnico. Puede
 | ✅ | El catálogo sobrevive a un reinicio de Polaris (T-002, T-005) | Guardado en Postgres. El reinicio no se repitió para esta wiki: consta en la tarjeta T-005 |
 | ✅ | Imagen `tools` con JDK, Maven, make, DuckDB y Kaggle | Versiones comprobadas |
 | ✅ | Muestra sintética de 50.000 filas para tests | `testdata/synthetic-events.csv.gz` |
-| 🚧 | Productor Java (T-008, T-011, T-013) | Lectura, muestreo y orden con tests en verde. Falta cerrar el envío a Kafka. [Detalle](Productor) |
-| ⚠️ | Conector hacia Iceberg (T-012, T-072) | Se registra, pero la tarea sale `FAILED` con `NoClassDefFoundError: org/apache/kafka/common/utils/AppInfoParser`. **Hoy no entran datos.** [Detalle](Kafka-Connect) |
-| ⬜ | Ingesta de eventos reales de principio a fin (T-015, T-018) | Hoy no hay eventos reales ni tabla `ecommerce.events` |
-| ⬜ | [Servidor MCP](Servidor-Mcp), [capa semántica](Capa-Semantica), [agente](Agente) | Solo existen sus `pom.xml` |
+| 🚧 | Productor Java (T-008, T-011, T-013) | Lectura, muestreo, orden y envío a Kafka con tests en verde sobre la muestra sintética. `./mk seed-sample` carga la muestra en el stack (T-091). Falta probar `./mk seed` con el CSV real. [Detalle](Productor) |
+| ✅ | Conector hacia Iceberg (T-012, T-072) | La tarea sale `RUNNING` y un evento llega a la tabla, comprobado en contenedores; `./mk up` sobre un stack ya existente termina sin error. **Sin probar:** `./mk up` desde cero, un evento en el stack de `compose.yaml` y el mes real. [Detalle](Kafka-Connect) |
+| 🚧 | Ingesta de principio a fin (T-015, T-018) | La muestra sintética llega del CSV a la tabla fila a fila, comprobado en contenedores (`IngestE2EIT`). **Sin probar:** el stack de `compose.yaml` y el mes real |
+| ⬜ | [Servidor MCP](Servidor-Mcp), [capa semántica](Capa-Semantica), [agente](Agente) | Solo existen sus `pom.xml`; el servidor tiene además su [conexión con DuckDB](Duckdb#dentro-del-servidor-mcp) y su [validador de SQL](Servidor-Mcp#el-validador-de-sql), y la capa semántica sus [definiciones en palabras](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/docs/metrics.md) |
 | ⬜ | Chaos y self-healing, evals, benchmark, RBAC y auditoría | Planificado. `./mk evals`, `chaos`, `bench` y `demo` responden «not implemented yet» |
 
 No hay ninguna cifra de precisión ni de rendimiento porque todavía no se ha medido nada de eso.
@@ -57,7 +57,7 @@ Leyenda: ✅ funciona · 🚧 en curso · ⬜ planificado.
 |---|---|---|---|
 | ✅ [Kafka](Kafka) | ✅ [Iceberg](Iceberg) | ✅ [DuckDB](Duckdb) | ✅ [Imagen tools](Imagen-Tools) |
 | ✅ [Schema Registry](Schema-Registry) | ✅ [Polaris](Polaris) | ⬜ [Servidor MCP](Servidor-Mcp) | ✅ [agent-board](Agent-Board) |
-| 🚧 [Kafka Connect e Iceberg sink](Kafka-Connect) | ✅ [Postgres](Postgres) | ⬜ [Capa semántica](Capa-Semantica) | |
+| ✅ [Kafka Connect e Iceberg sink](Kafka-Connect) | ✅ [Postgres](Postgres) | ⬜ [Capa semántica](Capa-Semantica) | |
 | 🚧 [Productor](Productor) | ✅ [SeaweedFS](Seaweedfs) | ⬜ [Agente](Agente) | |
 | | | ⬜ [Trino](Trino) | |
 

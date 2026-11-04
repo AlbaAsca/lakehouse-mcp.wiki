@@ -1,6 +1,6 @@
 # Productor
 
-**Estado:** 🚧 en curso. El lector de CSV, el esquema, el muestreo por sesión, la reordenación y la aceleración están en la rama, con sus tests en verde (T-008, T-011). El envío a Kafka y `seed` (T-013) están pendientes de terminar y de probar con el conector.
+**Estado:** 🚧 en curso. El lector de CSV, el esquema, el muestreo por sesión, la reordenación y la aceleración están en la rama, con sus tests en verde (T-008, T-011). El envío a Kafka y el comando (T-013) funcionan contra Kafka y Schema Registry en contenedores, con la muestra sintética. `IngestE2EIT` prueba el comando con el conector, en contenedores y con la muestra sintética (T-015). Falta probar `./mk seed` con el CSV real.
 
 [Portada](Home) · [Glosario](Conceptos)
 
@@ -17,8 +17,8 @@ Convierte un fichero estático en un flujo en directo, para que todo lo demás s
 | Dirección | Quién | Puerto |
 |---|---|---|
 | Entrada | CSV en `/data/raw` (volumen `data` de `tools`) | fichero |
-| Salida | [Kafka](Kafka), topic `ecommerce.events` | previsto: 9092 |
-| Salida | [Schema Registry](Schema-Registry) | previsto: 8081 |
+| Salida | [Kafka](Kafka), topic `ecommerce.events` | 9092 |
+| Salida | [Schema Registry](Schema-Registry) | 8081 |
 
 ## Cómo funciona por dentro
 
@@ -26,7 +26,7 @@ Convierte un fichero estático en un flujo en directo, para que todo lo demás s
 
 - [`event.avsc`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/producer/src/main/avro/event.avsc): esquema Avro con las nueve columnas. `category_code`, `brand` y `user_session` admiten nulos. `event_time` es `timestamp-micros`.
 - [`CsvEventReader`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/producer/src/main/java/io/github/albaasca/lakehouse/producer/CsvEventReader.java): lee línea a línea, así que el tamaño del fichero no importa. Detecta gzip por el contenido, no por el nombre. Las filas ilegibles se cuentan y se saltan. Una cabecera incorrecta o un error de lectura detienen todo, para no presentar como completo un fichero roto.
-- [`KafkaEventSink`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/producer/src/main/java/io/github/albaasca/lakehouse/producer/KafkaEventSink.java) y [`SeedCommand`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/producer/src/main/java/io/github/albaasca/lakehouse/producer/SeedCommand.java) (T-013, sin terminar): topic `ecommerce.events` con 6 particiones. Opciones `--input`, `--sample-rate`, `--max-rows`, `--speedup`, `--rewrite-timestamp`, `--bootstrap-servers` y `--schema-registry-url`.
+- [`KafkaEventSink`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/producer/src/main/java/io/github/albaasca/lakehouse/producer/KafkaEventSink.java) y [`SeedCommand`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/producer/src/main/java/io/github/albaasca/lakehouse/producer/SeedCommand.java) (T-013): crean el topic `ecommerce.events` con 6 particiones si no existe; si existe, lo dejan como está. La clave es `user_session`, para que una sesión quede en una sola partición y conserve su orden. Las filas sin sesión van sin clave y sin orden garantizado. Opciones `--input`, `--sample-rate`, `--max-rows`, `--speedup`, `--rewrite-timestamp`, `--bootstrap-servers`, `--schema-registry-url` y `--topic` (por defecto `ecommerce.events`; el sink solo lee ese, y otro sirve para que `ProducerIT` no se mezcle con `IngestE2EIT` en el mismo broker). Cada 10 segundos escribe en el log cuántos eventos lleva. Termina con código 0 solo si ha enviado algo y Kafka lo ha confirmado todo.
 
 Los precios a cero o negativos y los duplicados pasan tal cual, a propósito: son los casos de calidad de la demo.
 
@@ -36,7 +36,8 @@ Los precios a cero o negativos y los duplicados pasan tal cual, a propósito: so
 
 - **Java 25 y Spring Boot 4.1.2**, en [`pom.xml`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/pom.xml). Avro sin generación de código: el esquema se carga como recurso.
 - **Serializador:** `kafka-avro-serializer` `8.4.0`.
-- **Makefile:** [`seed`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/Makefile) usa `SAMPLE ?= 0.01` y `SPEEDUP ?= 3600`, y espera el CSV en `/data/raw`.
+- **Makefile:** [`seed`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/Makefile) usa `MONTH ?= 2019-Oct`, `SAMPLE ?= 0.01` y `SPEEDUP ?= 3600`, compila el jar y espera el CSV en `/data/raw`. Se cambian así (sin probar, como todo `seed`): `./mk seed MONTH=2019-Nov SAMPLE=0.05`.
+- **Makefile, muestra:** `seed-sample` envía la muestra sintética entera, sin esperas (`--sample-rate 1 --speedup 1e12`). Repetirlo duplica filas: [operación](Operacion#cargar-la-muestra-sintética).
 - **Datos de prueba:** [`testdata/synthetic-events.csv.gz`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/testdata/synthetic-events.csv.gz), 50.000 filas inventadas con casos sucios y una caída plantada. Lo describe [`infra/synthetic/README.md`](https://github.com/AlbaAsca/lakehouse-mcp/blob/main/infra/synthetic/README.md).
 
 ## Cómo probarlo tú mismo
@@ -57,15 +58,16 @@ Comprueba que compila y que sus tests pasan (forma parte de la suite completa):
 ./mk test
 ```
 
-No imprime nada si todo va bien y termina con código 0.
+Termina con código 0 si todo va bien. Entre sus tests, `ProducerIT` lanza el jar empaquetado, el mismo que usa `make seed`: envía la muestra a Kafka y Schema Registry en contenedores, lee el topic y lo compara sesión a sesión con el CSV. También comprueba los códigos de salida con argumentos incorrectos (2) y con Schema Registry inalcanzable (1). La salida del jar solo se muestra si el test falla.
 
-**Sin probar:** `./mk seed` y el envío a Kafka de principio a fin. `seed` necesita el CSV real y T-013, y el conector aún falla (T-072).
+**Sin probar:** `./mk seed` con el stack levantado. Necesita el CSV real.
 
 ## Qué puede fallar
 
 - **`Unexpected CSV header`.** El fichero no tiene las columnas esperadas.
 - **Avisos `Skipping unreadable row`.** Normal en datos sucios: mira el total en `Skipped ... unreadable rows`.
-- **Muestra vacía con `max-rows`.** Anotado por el tester en T-013: si el límite es menor que la primera cubeta con filas, sale vacía sin error.
+- **`No events sent: the sample is empty`.** Si `--max-rows` es menor que la primera cubeta con filas, la muestra sale vacía. El comando lo avisa y termina con código 1: sube el límite.
+- **`Seed failed` al arrancar.** Kafka o Schema Registry no responden: comprueba que el stack está levantado con `./mk up`.
 - **Orden del CSV real.** Sin perfil todavía (T-007). La ventana de orden se contrastará en T-070.
 
 ## Para saber más

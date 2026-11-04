@@ -22,8 +22,8 @@ No se conecta: no hay ningún contenedor llamado Iceberg. Lo implementan quienes
 | [Kafka Connect](Kafka-Connect) | Plugin sink | 🚧 |
 | [Polaris](Polaris) | Implementa el catálogo REST de Iceberg | ✅ |
 | [SeaweedFS](Seaweedfs) | Guarda metadatos y datos | ✅ |
-| [Servidor MCP](Servidor-Mcp) | Iceberg Java API, previsto | ⬜ |
-| [Trino](Trino) | Compactación y expiración, previsto | ⬜ |
+| [Servidor MCP](Servidor-Mcp) | A través de DuckDB, previsto | ⬜ |
+| [Trino](Trino) | Benchmark y quizá expiración, pendiente de T-087 | ⬜ |
 
 ## Cómo funciona por dentro
 
